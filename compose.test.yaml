@@ -1,0 +1,127 @@
+# =============================================================================
+#  podman-test: copia paralela del workspace para ejecutar tests.
+#
+#    sync-code-test -> sincroniza el código  workspace (A)  ──rsync──▶  test (B)
+#    test-php       -> PHP-FPM + PCOV (cobertura), sin Xdebug
+#    test-nginx     -> para tests E2E / ver la app de test  http://localhost:${TEST_APP_PORT}
+#    test-node      -> Vitest / build del frontend del entorno de test
+#    test-mysql     -> MySQL en RAM (tmpfs): rápido y desechable
+#    test-redis     -> Redis sin persistencia
+#
+#  - El código NO se monta desde tu carpeta: vive en el volumen "test-code",
+#    que solo escribe sync-code-test. Los tests generan cachés, vistas compiladas,
+#    vendor/ y node_modules/ propios sin ensuciar tu workspace.
+#  - Red propia (podman-test-net) sin acceso a devnet: un RefreshDatabase
+#    nunca podrá borrar tu BD de desarrollo.
+# =============================================================================
+name: podman-test
+
+x-podman:
+  # Pod con nombre que agrupa los contenedores del stack (podman pod ps).
+  # podman-compose lo crea sin compartir red (--infra=false --share=): cada
+  # contenedor conserva su IP, sus puertos y su nombre DNS en la red.
+  in_pod: podman-test
+
+services:
+  sync-code-test:
+    container_name: sync-code-test
+    build:
+      context: ./containers/sync-code
+      dockerfile: Containerfile
+    image: localhost/lpe-sync-code:latest
+    environment:
+      SYNC_MODE: ${SYNC_MODE:-watch}
+      SYNC_DEBOUNCE: ${SYNC_DEBOUNCE:-1}
+    volumes:
+      - ${CODE_PATH:-${APP_PATH:-../src}}:/src:ro,z     # A: solo lectura
+      - test-code:/dest                   # B
+    network_mode: none
+    restart: unless-stopped
+
+  php:
+    container_name: test-php
+    build:
+      context: ./containers/php
+      dockerfile: Containerfile
+      target: test
+      args:
+        PHP_VERSION: ${PHP_VERSION:-8.5}
+    image: localhost/lpe-php-test:${PHP_VERSION:-8.5}
+    working_dir: /var/www/html
+    depends_on: [sync-code-test, mysql, redis]
+    # Estas variables tienen prioridad sobre el .env sincronizado y sobre phpunit.xml
+    environment:
+      APP_ENV: testing
+      DB_CONNECTION: mysql
+      DB_HOST: test-mysql
+      DB_PORT: "3306"
+      DB_DATABASE: laravel_test
+      DB_USERNAME: root           # root para que `artisan test --parallel` pueda crear BDs
+      DB_PASSWORD: test
+      REDIS_CLIENT: phpredis
+      REDIS_HOST: test-redis
+    volumes:
+      - test-code:/var/www/html
+    networks: [testnet]
+    restart: unless-stopped
+
+  nginx:
+    container_name: test-nginx
+    image: docker.io/library/nginx:${NGINX_VERSION:-stable}-alpine
+    depends_on: [php]
+    environment:
+      PHP_FPM_HOST: test-php
+    ports:
+      - "${TEST_APP_PORT:-8081}:80"
+    volumes:
+      - test-code:/var/www/html:ro
+      - ./containers/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro,z
+    networks: [testnet]
+    restart: unless-stopped
+
+  node:
+    container_name: test-node
+    image: docker.io/library/node:${NODE_VERSION:-24}-alpine
+    working_dir: /var/www/html
+    command: ["tail", "-f", "/dev/null"]   # se usa con `podman exec` (make test-js)
+    depends_on: [sync-code-test]
+    volumes:
+      - test-code:/var/www/html
+      - ./containers/node:/opt/lpe:ro,z
+    networks: [testnet]
+    restart: unless-stopped
+
+  mysql:
+    container_name: test-mysql
+    image: docker.io/library/mysql:${MYSQL_VERSION:-8.4}
+    environment:
+      MYSQL_ROOT_PASSWORD: test
+      MYSQL_DATABASE: laravel_test
+      TZ: UTC
+    # Durabilidad desactivada: en test da igual perder datos, importa la velocidad
+    command:
+      - --innodb-flush-log-at-trx-commit=0
+      - --innodb-doublewrite=OFF
+      - --skip-log-bin
+      - --performance-schema=OFF
+      - --innodb-buffer-pool-size=256M
+    tmpfs:
+      - /var/lib/mysql
+    volumes:
+      - ./containers/mysql/my.cnf:/etc/mysql/conf.d/zz-dev.cnf:ro,z
+    networks: [testnet]
+    restart: unless-stopped
+
+  redis:
+    container_name: test-redis
+    image: docker.io/library/redis:${REDIS_VERSION:-8}-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks: [testnet]
+    restart: unless-stopped
+
+networks:
+  testnet:
+    name: podman-test-net
+
+volumes:
+  test-code:

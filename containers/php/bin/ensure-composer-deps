@@ -1,0 +1,17 @@
+#!/bin/sh
+# Ejecuta `composer install` solo si composer.lock ha cambiado desde la última vez.
+# Lo usa el entorno de test, que mantiene su propio vendor/.
+set -e
+cd /var/www/html
+
+if [ ! -f composer.lock ]; then
+    echo "No hay composer.lock todavía; nada que instalar."
+    exit 0
+fi
+
+hash=$(md5sum composer.lock | cut -d' ' -f1)
+if [ ! -f vendor/.lock-md5 ] || [ "$(cat vendor/.lock-md5)" != "$hash" ]; then
+    echo "composer.lock ha cambiado -> composer install"
+    composer install --no-interaction --no-progress --prefer-dist
+    echo "$hash" > vendor/.lock-md5
+fi

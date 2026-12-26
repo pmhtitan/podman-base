@@ -1,0 +1,46 @@
+# =============================================================================
+#  podman-mysql: base de datos de desarrollo, separada del workspace.
+#  Puedes reiniciar/reconstruir el workspace sin tocar la BD (y viceversa).
+#  Desde Laravel:  DB_HOST=mysql  DB_PORT=3306
+#  Desde Windows (DBeaver, HeidiSQL...): localhost:${MYSQL_PORT}
+# =============================================================================
+name: podman-mysql
+
+x-podman:
+  # Pod con nombre que agrupa los contenedores del stack (podman pod ps).
+  # podman-compose lo crea sin compartir red (--infra=false --share=): cada
+  # contenedor conserva su IP, sus puertos y su nombre DNS en la red.
+  in_pod: podman-mysql
+
+services:
+  mysql:
+    container_name: mysql
+    image: docker.io/library/mysql:${MYSQL_VERSION:-8.4}
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-laravel}
+      MYSQL_USER: ${MYSQL_USER:-laravel}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-secret}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      TZ: UTC
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./containers/mysql/my.cnf:/etc/mysql/conf.d/zz-dev.cnf:ro,z
+    healthcheck:
+      # Forma string = CMD-SHELL (podman-compose la pasa con shell)
+      test: mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks: [devnet]
+    restart: unless-stopped
+
+networks:
+  devnet:
+    external: true
+    name: devnet
+
+volumes:
+  mysql-data:

@@ -1,0 +1,45 @@
+# =============================================================================
+#  Imagen PHP-FPM con dos variantes (multi-stage):
+#    --target workspace  -> + Xdebug (desarrollo / depuración)
+#    --target test       -> + PCOV   (cobertura rápida, sin el coste de Xdebug)
+# =============================================================================
+ARG PHP_VERSION=8.5
+
+FROM docker.io/library/php:${PHP_VERSION}-fpm AS base
+
+# Instalador de extensiones (resuelve dependencias de sistema automáticamente)
+COPY --from=ghcr.io/mlocati/php-extension-installer:latest /usr/bin/install-php-extensions /usr/local/bin/
+COPY --from=docker.io/library/composer:2 /usr/bin/composer /usr/local/bin/composer
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git unzip default-mysql-client \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN install-php-extensions pdo_mysql mysqli redis intl zip gd bcmath pcntl exif sockets \
+ && (php -m | grep -qi opcache || install-php-extensions opcache)
+
+RUN cp "$PHP_INI_DIR/php.ini-development" "$PHP_INI_DIR/php.ini"
+COPY conf.d/php-dev.ini "$PHP_INI_DIR/conf.d/zz-dev.ini"
+COPY php-fpm.d/zzz-dev.conf /usr/local/etc/php-fpm.d/zzz-dev.conf
+COPY bin/ /usr/local/bin/
+RUN chmod +x /usr/local/bin/wait-for-db /usr/local/bin/ensure-composer-deps
+
+# En podman ROOTLESS el root del contenedor es tu usuario del host, así que
+# los archivos que creen composer/artisan te pertenecen a ti.
+ENV COMPOSER_ALLOW_SUPERUSER=1 \
+    COMPOSER_HOME=/tmp/composer
+
+WORKDIR /var/www/html
+EXPOSE 9000
+# -R permite que los workers de FPM corran como root (ver comentario anterior)
+CMD ["php-fpm", "-R"]
+
+# -----------------------------------------------------------------------------
+FROM base AS workspace
+RUN install-php-extensions xdebug
+COPY conf.d/xdebug.ini "$PHP_INI_DIR/conf.d/zz-xdebug.ini"
+
+# -----------------------------------------------------------------------------
+FROM base AS test
+RUN install-php-extensions pcov
+COPY conf.d/pcov.ini "$PHP_INI_DIR/conf.d/zz-pcov.ini"

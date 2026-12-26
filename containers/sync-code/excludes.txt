@@ -1,0 +1,26 @@
+# Patrones que sync-code NO copia de A (workspace) a B (test).
+# Lo excluido tampoco se borra en B, así el entorno de test conserva lo suyo.
+
+# Dependencias: el entorno de test instala las suyas (make test lo hace solo)
+/vendor/
+/node_modules/
+
+# Control de versiones
+/.git/
+
+# Cachés y artefactos que genera Laravel en runtime
+/bootstrap/cache/*.php
+/storage/logs/*
+/storage/framework/cache/data/*
+/storage/framework/sessions/*
+/storage/framework/views/*
+/storage/framework/testing/*
+
+# Frontend: "hot" apunta al Vite del workspace; build/ se genera en test (make test-build)
+/public/hot
+/public/build/
+
+# Resultados de tests
+/.phpunit.cache/
+/.phpunit.result.cache
+/coverage/

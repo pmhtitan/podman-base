@@ -1,0 +1,82 @@
+# =============================================================================
+#  podman-workspace: el entorno de desarrollo diario
+#    ws-php    -> PHP-FPM + Composer + Xdebug
+#    ws-nginx  -> servidor web           http://localhost:${APP_PORT}
+#    ws-node   -> Vite dev server (HMR)  http://localhost:${VITE_PORT}
+#    ws-redis  -> caché, sesiones y colas
+#  MySQL vive en su propio stack (compose.mysql.yaml) en la misma red "devnet".
+# =============================================================================
+name: podman-workspace
+
+x-podman:
+  # Pod con nombre que agrupa los contenedores del stack (podman pod ps).
+  # podman-compose lo crea sin compartir red (--infra=false --share=): cada
+  # contenedor conserva su IP, sus puertos y su nombre DNS en la red.
+  in_pod: podman-workspace
+
+services:
+  php:
+    container_name: ws-php
+    build:
+      context: ./containers/php
+      dockerfile: Containerfile
+      target: workspace
+      args:
+        PHP_VERSION: ${PHP_VERSION:-8.5}
+    image: localhost/lpe-php-workspace:${PHP_VERSION:-8.5}
+    working_dir: /var/www/html
+    environment:
+      XDEBUG_MODE: ${XDEBUG_MODE:-off}
+      PHP_IDE_CONFIG: serverName=podman-workspace
+    volumes:
+      - ${CODE_PATH:-${APP_PATH:-../src}}:/var/www/html:z
+    networks: [devnet]
+    restart: unless-stopped
+
+  nginx:
+    container_name: ws-nginx
+    image: docker.io/library/nginx:${NGINX_VERSION:-stable}-alpine
+    depends_on: [php]
+    environment:
+      PHP_FPM_HOST: ws-php
+    ports:
+      - "${APP_PORT:-8080}:80"
+    volumes:
+      - ${CODE_PATH:-${APP_PATH:-../src}}:/var/www/html:ro,z
+      - ./containers/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro,z
+    networks: [devnet]
+    restart: unless-stopped
+
+  node:
+    container_name: ws-node
+    image: docker.io/library/node:${NODE_VERSION:-24}-alpine
+    working_dir: /var/www/html
+    command: ["sh", "/opt/lpe/node-dev.sh"]
+    environment:
+      VITE_PORT: "5173"
+    ports:
+      - "${VITE_PORT:-5173}:5173"
+    volumes:
+      - ${CODE_PATH:-${APP_PATH:-../src}}:/var/www/html:z
+      - ./containers/node:/opt/lpe:ro,z
+    networks: [devnet]
+    restart: unless-stopped
+
+  redis:
+    container_name: ws-redis
+    image: docker.io/library/redis:${REDIS_VERSION:-8}-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    networks: [devnet]
+    restart: unless-stopped
+
+networks:
+  devnet:
+    external: true
+    name: devnet
+
+volumes:
+  redis-data:

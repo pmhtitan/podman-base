@@ -1,0 +1,25 @@
+#!/bin/sh
+# Espera a que MySQL acepte conexiones.
+# Uso: wait-for-db [host] [puerto] [usuario] [password] [timeout_segundos]
+# Sin argumentos usa DB_HOST, DB_PORT, DB_USERNAME, DB_PASSWORD del entorno.
+HOST="${1:-${DB_HOST:-mysql}}"
+PORT="${2:-${DB_PORT:-3306}}"
+USER="${3:-${DB_USERNAME:-root}}"
+PASS="${4:-${DB_PASSWORD:-}}"
+TIMEOUT="${5:-90}"
+
+echo "Esperando a MySQL en ${HOST}:${PORT}..."
+exec php -r '
+[$_, $h, $p, $u, $pw, $t] = $argv;
+for ($i = 0; $i < (int) $t; $i++) {
+    try {
+        new PDO("mysql:host=$h;port=$p", $u, $pw, [PDO::ATTR_TIMEOUT => 2]);
+        fwrite(STDOUT, "MySQL listo.\n");
+        exit(0);
+    } catch (Throwable $e) {
+        sleep(1);
+    }
+}
+fwrite(STDERR, "MySQL no responde tras {$t}s: {$e->getMessage()}\n");
+exit(1);
+' -- "$HOST" "$PORT" "$USER" "$PASS" "$TIMEOUT"
